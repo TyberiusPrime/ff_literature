@@ -153,7 +153,7 @@ fn process_pdf(
     search::add_document(idx, &key, &meta.title, &authors_str, &tags.join(", "), &dest)?;
 
     eprintln!(
-        "  added → ./pdfs/{key}.pdf{}",
+        "  added → ./pdfs/{key}.pdf{} - refer to it as @{key}",
         match tags.is_empty() {
             true => String::new(),
             false => format!(" [{}]", tags.join(", ")),
