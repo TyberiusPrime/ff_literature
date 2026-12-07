@@ -1,6 +1,6 @@
 use anyhow::Context;
 use nom_bibtex::Bibtex;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// The bibtex database of an fflit repository, kept in its working directory.
@@ -39,9 +39,10 @@ pub fn split_keywords(s: &str) -> Vec<String> {
 
 pub struct BibDatabase {
     pub entries: Vec<BibEntry>,
-    doi_set: HashSet<String>,
-    isbn_set: HashSet<String>,
-    sha256_set: HashSet<String>,
+    /// identifier → citation key of the entry carrying it
+    doi_set: HashMap<String, String>,
+    isbn_set: HashMap<String, String>,
+    sha256_set: HashMap<String, String>,
 }
 
 impl BibDatabase {
@@ -80,11 +81,12 @@ impl BibDatabase {
         })?;
 
         let mut entries = Vec::new();
-        let mut doi_set = HashSet::new();
-        let mut isbn_set = HashSet::new();
-        let mut sha256_set = HashSet::new();
+        let mut doi_set = HashMap::new();
+        let mut isbn_set = HashMap::new();
+        let mut sha256_set = HashMap::new();
 
         for bib in bibtex.bibliographies() {
+            let key = bib.citation_key().to_string();
             let mut fields: Vec<(String, String)> = bib
                 .tags()
                 .iter()
@@ -96,14 +98,16 @@ impl BibDatabase {
             for (k, v) in &fields {
                 match k.to_lowercase().as_str() {
                     "doi" => {
-                        doi_set.insert(normalize_doi(v));
+                        doi_set.entry(normalize_doi(v)).or_insert_with(|| key.clone());
                     }
                     "isbn" => {
                         // stored however it was printed, compared as digits
-                        isbn_set.extend(crate::isbn::normalize(v));
+                        if let Some(i) = crate::isbn::normalize(v) {
+                            isbn_set.entry(i).or_insert_with(|| key.clone());
+                        }
                     }
                     "sha256" => {
-                        sha256_set.insert(v.clone());
+                        sha256_set.entry(v.clone()).or_insert_with(|| key.clone());
                     }
                     _ => {}
                 }
@@ -111,7 +115,7 @@ impl BibDatabase {
 
             entries.push(BibEntry {
                 entry_type: bib.entry_type().to_string(),
-                key: bib.citation_key().to_string(),
+                key,
                 fields,
             });
         }
@@ -127,9 +131,9 @@ impl BibDatabase {
     pub fn empty() -> Self {
         Self {
             entries: vec![],
-            doi_set: HashSet::new(),
-            isbn_set: HashSet::new(),
-            sha256_set: HashSet::new(),
+            doi_set: HashMap::new(),
+            isbn_set: HashMap::new(),
+            sha256_set: HashMap::new(),
         }
     }
 
@@ -146,15 +150,29 @@ impl BibDatabase {
     }
 
     pub fn contains_doi(&self, doi: &str) -> bool {
-        !doi.is_empty() && self.doi_set.contains(&normalize_doi(doi))
+        self.key_for_doi(doi).is_some()
     }
 
     pub fn contains_isbn(&self, isbn: &str) -> bool {
-        crate::isbn::normalize(isbn).is_some_and(|i| self.isbn_set.contains(&i))
+        self.key_for_isbn(isbn).is_some()
     }
 
-    pub fn contains_sha256(&self, hash: &str) -> bool {
-        self.sha256_set.contains(hash)
+    /// Citation key of the entry that already has this DOI.
+    pub fn key_for_doi(&self, doi: &str) -> Option<&str> {
+        match doi.is_empty() {
+            true => None,
+            false => self.doi_set.get(&normalize_doi(doi)).map(String::as_str),
+        }
+    }
+
+    /// Citation key of the entry that already has this ISBN.
+    pub fn key_for_isbn(&self, isbn: &str) -> Option<&str> {
+        crate::isbn::normalize(isbn).and_then(|i| self.isbn_set.get(&i)).map(String::as_str)
+    }
+
+    /// Citation key of the entry whose pdf has this hash.
+    pub fn key_for_sha256(&self, hash: &str) -> Option<&str> {
+        self.sha256_set.get(hash).map(String::as_str)
     }
 
     pub fn key_exists(&self, key: &str) -> bool {
@@ -182,13 +200,15 @@ impl BibDatabase {
         for (k, v) in &entry.fields {
             match k.to_lowercase().as_str() {
                 "doi" => {
-                    self.doi_set.insert(normalize_doi(v));
+                    self.doi_set.entry(normalize_doi(v)).or_insert_with(|| entry.key.clone());
                 }
                 "isbn" => {
-                    self.isbn_set.extend(crate::isbn::normalize(v));
+                    if let Some(i) = crate::isbn::normalize(v) {
+                        self.isbn_set.entry(i).or_insert_with(|| entry.key.clone());
+                    }
                 }
                 "sha256" => {
-                    self.sha256_set.insert(v.clone());
+                    self.sha256_set.entry(v.clone()).or_insert_with(|| entry.key.clone());
                 }
                 _ => {}
             }
@@ -495,6 +515,24 @@ mod tests {
             fields: vec![("isbn".into(), "9781449367374".into())],
         });
         assert!(!db.contains_doi(""));
+    }
+
+    #[test]
+    fn duplicates_name_the_entry_already_held() {
+        let mut db = BibDatabase::empty();
+        db.add(BibEntry {
+            entry_type: "article".into(),
+            key: "Smith2020Deep".into(),
+            fields: vec![
+                ("doi".into(), "10.1000/ABC".into()),
+                ("isbn".into(), "978-1-4493-6737-4".into()),
+                ("sha256".into(), "deadbeef".into()),
+            ],
+        });
+        assert_eq!(db.key_for_doi("https://doi.org/10.1000/abc"), Some("Smith2020Deep"));
+        assert_eq!(db.key_for_isbn("9781449367374"), Some("Smith2020Deep"));
+        assert_eq!(db.key_for_sha256("deadbeef"), Some("Smith2020Deep"));
+        assert_eq!(db.key_for_doi("10.1000/other"), None);
     }
 
     #[test]

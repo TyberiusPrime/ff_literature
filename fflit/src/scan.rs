@@ -54,8 +54,8 @@ fn process_pdf(
 ) -> anyhow::Result<()> {
     // 1. SHA-256 duplicate check
     let sha = sha256_file(path)?;
-    if db.contains_sha256(&sha) {
-        eprintln!("  duplicate (sha256) — moving to ./duplicates/");
+    if let Some(existing) = db.key_for_sha256(&sha) {
+        eprintln!("  duplicate (sha256) of @{existing} — moving to ./duplicates/");
         move_file(path, "./duplicates")?;
         return Ok(());
     }
@@ -66,8 +66,8 @@ fn process_pdf(
             eprintln!("  {how}");
             meta
         }
-        Identified::Duplicate { what } => {
-            eprintln!("  duplicate {what} — moving to ./duplicates/");
+        Identified::Duplicate { what, existing } => {
+            eprintln!("  duplicate {what} of @{existing} — moving to ./duplicates/");
             move_file(path, "./duplicates")?;
             return Ok(());
         }
@@ -165,7 +165,8 @@ fn process_pdf(
 /// The outcome of working out what a pdf is.
 enum Identified {
     Work { meta: metadata::WorkMetadata, how: String },
-    Duplicate { what: String },
+    /// `existing` is the citation key of the entry already in the database
+    Duplicate { what: String, existing: String },
     Unknown { why: String, guess: Option<String> },
 }
 
@@ -175,8 +176,8 @@ enum Identified {
 fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>, db: &bibtex::BibDatabase) -> Identified {
     if let Some(doi) = doi_override {
         let doi = normalize_doi(doi);
-        if db.contains_doi(&doi) {
-            return Identified::Duplicate { what: format!("DOI {doi}") };
+        if let Some(existing) = db.key_for_doi(&doi) {
+            return Identified::Duplicate { what: format!("DOI {doi}"), existing: existing.into() };
         }
         return match metadata::fetch(&doi) {
             Ok(meta) => Identified::Work { meta, how: format!("doi {doi} (given)") },
@@ -187,8 +188,8 @@ fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>
         let Some(isbn) = crate::isbn::normalize(raw) else {
             return Identified::Unknown { why: format!("{raw} is not a valid ISBN"), guess: None };
         };
-        if db.contains_isbn(&isbn) {
-            return Identified::Duplicate { what: format!("ISBN {isbn}") };
+        if let Some(existing) = db.key_for_isbn(&isbn) {
+            return Identified::Duplicate { what: format!("ISBN {isbn}"), existing: existing.into() };
         }
         return match metadata::fetch_isbn(&isbn) {
             Ok(meta) => Identified::Work { meta, how: format!("isbn {isbn} (given)") },
@@ -203,8 +204,8 @@ fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>
 
     // 1. a DOI the document states about itself
     if let Some(hit) = doi_hit.as_ref().filter(|h| h.trusted) {
-        if db.contains_doi(&hit.doi) {
-            return Identified::Duplicate { what: format!("DOI {}", hit.doi) };
+        if let Some(existing) = db.key_for_doi(&hit.doi) {
+            return Identified::Duplicate { what: format!("DOI {}", hit.doi), existing: existing.into() };
         }
         match metadata::fetch(&hit.doi) {
             Ok(meta) => {
@@ -216,8 +217,8 @@ fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>
 
     // 2. an ISBN on the copyright page — a book identifies itself this way
     for isbn in crate::isbn::find_all(&pdf::front_matter_text(path)) {
-        if db.contains_isbn(&isbn) {
-            return Identified::Duplicate { what: format!("ISBN {isbn}") };
+        if let Some(existing) = db.key_for_isbn(&isbn) {
+            return Identified::Duplicate { what: format!("ISBN {isbn}"), existing: existing.into() };
         }
         match metadata::fetch_isbn(&isbn) {
             Ok(mut meta) => {
@@ -232,8 +233,8 @@ fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>
 
     // 3. a DOI from the body, believed only if it describes the title page
     if let Some(hit) = doi_hit.as_ref().filter(|h| !h.trusted) {
-        if db.contains_doi(&hit.doi) {
-            return Identified::Duplicate { what: format!("DOI {}", hit.doi) };
+        if let Some(existing) = db.key_for_doi(&hit.doi) {
+            return Identified::Duplicate { what: format!("DOI {}", hit.doi), existing: existing.into() };
         }
         match metadata::fetch(&hit.doi) {
             Ok(meta) if discover::confirms(&meta, &front) => {
@@ -261,8 +262,8 @@ fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>
         return Identified::Unknown { why: "no identifier found, and no match on the title page".into(), guess: None };
     };
 
-    if db.contains_doi(&candidate.meta.doi) {
-        return Identified::Duplicate { what: format!("DOI {}", candidate.meta.doi) };
+    if let Some(existing) = db.key_for_doi(&candidate.meta.doi) {
+        return Identified::Duplicate { what: format!("DOI {}", candidate.meta.doi), existing: existing.into() };
     }
 
     if discover::accepted(&candidate) {
