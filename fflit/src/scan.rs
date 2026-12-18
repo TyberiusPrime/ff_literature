@@ -74,12 +74,89 @@ fn process_pdf(
         Identified::Unknown { why, guess } => {
             eprintln!("  {why} — moving to ./failed_pdfs/");
             if let Some(g) = guess {
-                eprintln!("  {g}");
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file.pdf");
+                eprintln!("  {}", g.describe(&format!("fflit add ./failed_pdfs/{name}")));
             }
             move_file(path, "./failed_pdfs")?;
             return Ok(());
         }
     };
+    file_work(path, &meta, sha, tags, db, idx)?;
+    Ok(())
+}
+
+/// Replace an entry that was filed under the wrong identity — usually one of
+/// the `Unknown0…` entries left by a figure or journal DOI. The pdf stays, the
+/// entry is rebuilt from the given DOI or ISBN, or from identifying the pdf
+/// afresh when neither is given. Tags carry over; anything else edited into
+/// the entry by hand does not. Nothing is changed unless it all works.
+pub fn readd(
+    key: &str,
+    doi: Option<&str>,
+    isbn: Option<&str>,
+    tags: &[String],
+) -> anyhow::Result<()> {
+    ensure_dirs()?;
+    let mut db = bibtex::BibDatabase::load(Path::new(bibtex::LITERATURE_FILE))?;
+    let Some(old) = db.remove(key) else {
+        match db.find_ignore_case(key) {
+            Some(k) => anyhow::bail!("no entry @{key} in {} — did you mean @{k}?", bibtex::LITERATURE_FILE),
+            None => anyhow::bail!("no entry @{key} in {}", bibtex::LITERATURE_FILE),
+        }
+    };
+    let pdf = PathBuf::from(format!("./pdfs/{key}.pdf"));
+    if !pdf.exists() {
+        anyhow::bail!("@{key} has no pdf at {} to re-identify", pdf.display());
+    }
+
+    eprintln!("re-identifying: {}", pdf.display());
+    // the old entry is already out of `db`, so its own DOI does not count as
+    // a duplicate of itself
+    let meta = match identify(&pdf, doi, isbn, &db) {
+        Identified::Work { meta, how } => {
+            eprintln!("  {how}");
+            meta
+        }
+        Identified::Duplicate { what, existing } => anyhow::bail!(
+            "{what} is already in the library as @{existing} — nothing changed \
+             (if @{key} is a second copy of it, delete the entry and its pdf by hand)"
+        ),
+        Identified::Unknown { why, guess } => {
+            if let Some(g) = guess {
+                eprintln!("  {}", g.describe(&format!("fflit readd {key}")));
+            }
+            anyhow::bail!("{why} — nothing changed");
+        }
+    };
+
+    let mut all_tags = old.keywords();
+    for t in tags {
+        if !all_tags.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+            all_tags.push(t.clone());
+        }
+    }
+
+    let idx = search::open_or_create()?;
+    search::remove_document(&idx, key)?;
+    let sha = sha256_file(&pdf)?;
+    let new_key = file_work(&pdf, &meta, sha, &all_tags, &mut db, &idx)?;
+    db.write(Path::new(bibtex::LITERATURE_FILE))?;
+    if new_key != key {
+        eprintln!("  {}: @{key} is now @{new_key} — update any documents citing it", "note".yellow());
+    }
+    Ok(())
+}
+
+/// Give an identified pdf its key, its entry, its place in ./pdfs/ and in the
+/// search index. Returns the key.
+fn file_work(
+    path: &Path,
+    meta: &metadata::WorkMetadata,
+    sha: String,
+    tags: &[String],
+    db: &mut bibtex::BibDatabase,
+    idx: &search::SearchIndex,
+) -> anyhow::Result<String> {
     let doi_str = meta.doi.clone();
 
     // 3. BibTeX key
@@ -159,7 +236,7 @@ fn process_pdf(
             false => format!(" [{}]", tags.join(", ")),
         }
     );
-    Ok(())
+    Ok(key)
 }
 
 /// The outcome of working out what a pdf is.
@@ -167,15 +244,39 @@ enum Identified {
     Work { meta: metadata::WorkMetadata, how: String },
     /// `existing` is the citation key of the entry already in the database
     Duplicate { what: String, existing: String },
-    Unknown { why: String, guess: Option<String> },
+    Unknown { why: String, guess: Option<Guess> },
+}
+
+/// A title page match close enough to be worth a human glance.
+struct Guess {
+    score: f32,
+    doi: String,
+    title: String,
+}
+
+impl Guess {
+    /// `command` is what to run to accept it, short of the `--doi`.
+    fn describe(&self, command: &str) -> String {
+        format!(
+            "{}: {:.0}% {} \"{}\" — {command} --doi {}",
+            "guess".yellow(),
+            self.score * 100.0,
+            self.doi.cyan(),
+            truncate(&self.title, 60),
+            self.doi
+        )
+    }
 }
 
 /// Identifier printed in the file → ISBN on its copyright page → a DOI from
 /// deeper in the document → asking CrossRef what the title page is. Anything
 /// the file did not state about itself gets checked before it is believed.
 fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>, db: &bibtex::BibDatabase) -> Identified {
-    if let Some(doi) = doi_override {
-        let doi = normalize_doi(doi);
+    if let Some(given) = doi_override {
+        let doi = pdf::paper_doi(&normalize_doi(given));
+        if doi != normalize_doi(given) {
+            eprintln!("  {}: {given} is part of a paper, using the paper's {doi}", "note".yellow());
+        }
         if let Some(existing) = db.key_for_doi(&doi) {
             return Identified::Duplicate { what: format!("DOI {doi}"), existing: existing.into() };
         }
@@ -277,18 +378,13 @@ fn identify(path: &Path, doi_override: Option<&str>, isbn_override: Option<&str>
     }
 
     // close enough to be worth a human glance, not close enough to file
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file.pdf");
     Identified::Unknown {
         why: "no identifier found, and the best title match is not convincing".into(),
-        guess: Some(format!(
-            "{}: {:.0}% {} \"{}\" — fflit add ./failed_pdfs/{} --doi {}",
-            "guess".yellow(),
-            candidate.score * 100.0,
-            candidate.meta.doi.cyan(),
-            truncate(&candidate.meta.title, 60),
-            name,
-            candidate.meta.doi
-        )),
+        guess: Some(Guess {
+            score: candidate.score,
+            doi: candidate.meta.doi,
+            title: candidate.meta.title,
+        }),
     }
 }
 

@@ -62,6 +62,15 @@ pub fn add_document(
     Ok(())
 }
 
+/// Drop a paper from the index, as when its entry is replaced under a new key.
+pub fn remove_document(idx: &SearchIndex, bibkey: &str) -> anyhow::Result<()> {
+    let field = idx.schema.get_field("bibkey")?;
+    let mut writer: IndexWriter = idx.index.writer(50_000_000)?;
+    writer.delete_term(Term::from_field_text(field, bibkey));
+    writer.commit()?;
+    Ok(())
+}
+
 /// Bring the indexed keywords in line with `literature.bib`, touching only
 /// the documents whose tags actually changed. Everything else — full text above
 /// all — is left alone, so this costs one `pdftotext` per edited entry rather

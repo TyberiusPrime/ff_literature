@@ -197,6 +197,26 @@ impl BibDatabase {
     }
 
     pub fn add(&mut self, entry: BibEntry) {
+        self.register(&entry);
+        self.entries.push(entry);
+    }
+
+    /// Take an entry out, along with its claim on its DOI, ISBN and pdf hash.
+    pub fn remove(&mut self, key: &str) -> Option<BibEntry> {
+        let pos = self.entries.iter().position(|e| e.key == key)?;
+        let entry = self.entries.remove(pos);
+        // another entry may carry the same identifier, and only the first one
+        // to claim it was recorded: rebuild rather than just forget the key
+        self.doi_set.clear();
+        self.isbn_set.clear();
+        self.sha256_set.clear();
+        for e in std::mem::take(&mut self.entries) {
+            self.add(e);
+        }
+        Some(entry)
+    }
+
+    fn register(&mut self, entry: &BibEntry) {
         for (k, v) in &entry.fields {
             match k.to_lowercase().as_str() {
                 "doi" => {
@@ -213,7 +233,6 @@ impl BibDatabase {
                 _ => {}
             }
         }
-        self.entries.push(entry);
     }
 
     pub fn write(&self, path: &Path) -> anyhow::Result<()> {
@@ -533,6 +552,24 @@ mod tests {
         assert_eq!(db.key_for_isbn("9781449367374"), Some("Smith2020Deep"));
         assert_eq!(db.key_for_sha256("deadbeef"), Some("Smith2020Deep"));
         assert_eq!(db.key_for_doi("10.1000/other"), None);
+    }
+
+    #[test]
+    fn a_removed_entry_gives_up_its_identifiers() {
+        let mut db = BibDatabase::empty();
+        for (key, doi) in [("Unknown0Unknown", "10.1371/journal.pone.0026314.t001"), ("Other2020Thing", "10.1000/x")] {
+            db.add(BibEntry {
+                entry_type: "misc".into(),
+                key: key.into(),
+                fields: vec![("doi".into(), doi.into()), ("sha256".into(), format!("sha-{key}"))],
+            });
+        }
+        assert!(db.remove("Unknown0Unknown").is_some());
+        assert!(db.remove("Unknown0Unknown").is_none());
+        assert!(!db.key_exists("Unknown0Unknown"));
+        assert_eq!(db.key_for_doi("10.1371/journal.pone.0026314.t001"), None);
+        assert_eq!(db.key_for_sha256("sha-Unknown0Unknown"), None);
+        assert_eq!(db.key_for_doi("10.1000/x"), Some("Other2020Thing"));
     }
 
     #[test]

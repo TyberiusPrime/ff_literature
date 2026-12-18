@@ -56,6 +56,22 @@ enum Command {
         #[arg(long = "tag", value_name = "KEYWORD", value_delimiter = ',')]
         tags: Vec<String>,
     },
+    /// Replace an entry filed under the wrong identity (an `Unknown0…` entry,
+    /// say) with what its pdf really is. Without --doi or --isbn, the pdf is
+    /// identified afresh. Tags carry over; other hand edits to the entry do not
+    Readd {
+        /// citation key of the entry, as in ./pdfs/<KEY>.pdf
+        key: String,
+        /// the paper's real DOI
+        #[arg(long, value_name = "DOI", conflicts_with = "isbn")]
+        doi: Option<String>,
+        /// the book's real ISBN
+        #[arg(long, value_name = "ISBN")]
+        isbn: Option<String>,
+        /// add this keyword to the entry's tags (repeatable, or comma separated)
+        #[arg(long = "tag", value_name = "KEYWORD", value_delimiter = ',')]
+        tags: Vec<String>,
+    },
     /// Full-text search; prints matching ./pdfs/<key>.pdf paths with title and first author
     Search {
         query: String,
@@ -151,6 +167,9 @@ fn main() -> anyhow::Result<()> {
         Command::Scan { tags } => scan::scan(&clean_tags(tags))?,
         Command::Add { path, doi, isbn, tags } => {
             scan::add_manually(&path, doi.as_deref(), isbn.as_deref(), &clean_tags(tags))?
+        }
+        Command::Readd { key, doi, isbn, tags } => {
+            scan::readd(&key, doi.as_deref(), isbn.as_deref(), &clean_tags(tags))?
         }
         Command::Search { query, context } => search::search(&query, context)?,
         Command::Repair { bibtex, dry_run } => repair::repair(&bibtex, dry_run)?,

@@ -99,6 +99,13 @@ In order, stopping at the first that works:
    page. Corroborating the first author's name there lowers the bar; a title of
    one or two words never identifies anything.
 
+A DOI is only used if it names a paper. Publishers print the DOIs of figures,
+tables and sections, and of the journal itself, all over their pdfs: where the
+scheme is known (PLOS `….g001`/`.t001`/`.s001`, eLife `….001`, PeerJ `…/fig-1`)
+it is cut back to the paper's own DOI, and anything CrossRef calls a journal,
+an issue, a volume or a component is refused rather than filed as an untitled
+`Unknown0…` entry.
+
 Whatever is not identified goes to `failed_pdfs/`. If a search candidate was
 close but not convincing, it is printed as a guess, with the `fflit add` line
 to run if you agree with it:
@@ -115,6 +122,20 @@ fflit add path/to/paper.pdf --doi 10.xxxx/xxxxx
 fflit add path/to/book.pdf --isbn 978-0-262-03384-8 --tag methods
 ```
 Manually file a PDF when identification fails. ISBN-10 is accepted and converted.
+
+```
+fflit readd Unknown0Unknown --doi 10.1371/journal.pone.0026314
+fflit readd Unknown0Unknown            # identify the pdf afresh
+```
+Fix an entry that was filed as the wrong thing — typically an `Unknown0…` entry
+with no title or authors, left behind when a pdf gave up the DOI of a figure, a
+table or its journal rather than its own. The pdf stays where it is; the entry is
+rebuilt from the DOI or ISBN given, or without one from identifying the pdf
+again, and filed under its proper key (`pdfs/` and the search index follow).
+Tags carry over, `--tag` adds more; anything else edited into the entry by hand
+does not. If the identifier is already in the library, or does not resolve,
+nothing is changed. A changed key is printed, since documents citing the old one
+need updating.
 
 ### Tags
 

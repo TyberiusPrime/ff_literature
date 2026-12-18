@@ -13,7 +13,40 @@ pub fn fetch(doi_str: &str) -> anyhow::Result<WorkMetadata> {
         .json()
         .context("failed to parse CrossRef JSON")?;
 
-    Ok(parse_work(&response["message"]))
+    let msg = &response["message"];
+    if let Some(what) = not_a_paper(msg["type"].as_str().unwrap_or("")) {
+        return Err(NotAPaper { doi: doi_str.to_string(), what }.into());
+    }
+    Ok(parse_work(msg))
+}
+
+/// A DOI that resolves fine but names something a pdf is not: the journal it
+/// appeared in, an issue of it, or a figure or table inside it. Publishers
+/// print these on the page and in the metadata often enough that a pdf picks
+/// one up, and filed as a paper it becomes an untitled, authorless entry.
+#[derive(Debug)]
+pub struct NotAPaper {
+    pub doi: String,
+    pub what: &'static str,
+}
+
+impl std::fmt::Display for NotAPaper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is {}, not a paper", self.doi, self.what)
+    }
+}
+
+impl std::error::Error for NotAPaper {}
+
+fn not_a_paper(crossref_type: &str) -> Option<&'static str> {
+    match crossref_type {
+        "journal" => Some("a journal"),
+        "journal-volume" => Some("a journal volume"),
+        "journal-issue" => Some("a journal issue"),
+        "component" => Some("a part of a paper (figure, table, abstract)"),
+        "proceedings" | "proceedings-series" | "book-series" => Some("a series"),
+        _ => None,
+    }
 }
 
 /// Free text bibliographic search: how a pdf that never states its DOI can
@@ -147,6 +180,16 @@ fn map_type(t: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journals_issues_and_figures_are_not_papers() {
+        assert!(not_a_paper("journal").is_some());
+        assert!(not_a_paper("journal-issue").is_some());
+        assert!(not_a_paper("component").is_some());
+        assert!(not_a_paper("journal-article").is_none());
+        assert!(not_a_paper("book-chapter").is_none());
+        assert!(not_a_paper("posted-content").is_none());
+    }
 
     #[test]
     fn a_chapter_is_not_the_book() {

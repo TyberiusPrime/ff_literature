@@ -41,6 +41,9 @@ pub fn fetch(doi: &str) -> anyhow::Result<WorkMetadata> {
     if !is_datacite_prefix(doi) {
         match crossref::fetch(doi) {
             Ok(meta) => return Ok(meta),
+            // the doi is fine, it is just not a paper: asking anyone else
+            // would only describe the same journal or figure less precisely
+            Err(e) if e.is::<crossref::NotAPaper>() => return Err(e),
             Err(_) => tried.push("crossref"),
         }
     }

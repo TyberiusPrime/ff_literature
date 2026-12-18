@@ -7,6 +7,7 @@ static DOI_RE: OnceLock<Regex> = OnceLock::new();
 static LABELLED_DOI_RE: OnceLock<Regex> = OnceLock::new();
 static XMP_DOI_RE: OnceLock<Regex> = OnceLock::new();
 static ARXIV_RE: OnceLock<Regex> = OnceLock::new();
+static PART_RE: OnceLock<Regex> = OnceLock::new();
 
 fn doi_regex() -> &'static Regex {
     DOI_RE.get_or_init(|| Regex::new(r"10\.\d{4,9}/[^\s\x22<>\]\[]+").unwrap())
@@ -231,7 +232,35 @@ fn clean_doi(mut s: String) -> String {
         .trim_start_matches("https://doi.org/")
         .trim_start_matches("http://doi.org/")
         .trim_start_matches("doi:");
-    s.to_string()
+    paper_doi(s)
+}
+
+/// Some publishers give every figure, table and section a DOI of its own,
+/// built by appending to the paper's, and print those all over the pdf — a
+/// figure DOI on page 1 used to be filed as an untitled paper. Where the
+/// scheme is known, cut back to the paper's own DOI.
+pub fn paper_doi(doi: &str) -> String {
+    let re = PART_RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)^(?:",
+            // PLOS: journal.pone.0026314.g001 (figure), .t001 (table), .s001 / .sd001 (supplement)
+            r"(?P<plos>10\.1371/journal\.[a-z]+\.\d{7})\.(?:g|t|s|sd)\d{3}",
+            // eLife: eLife.00471.001 (section), .sa1 / .sa2 (decision letter, response)
+            r"|(?P<elife>10\.7554/elife\.\d{5})\.(?:\d{3}|sa\d)",
+            // PeerJ: peerj.1234/fig-1, /table-2, /supp-3
+            r"|(?P<peerj>10\.7717/peerj(?:-cs)?\.\d+)/(?:fig|table|supp)-\d+",
+            r")$"
+        ))
+        .unwrap()
+    });
+    match re.captures(doi) {
+        Some(c) => ["plos", "elife", "peerj"]
+            .iter()
+            .find_map(|g| c.name(g))
+            .map(|m| m.as_str().to_string())
+            .unwrap_or_else(|| doi.to_string()),
+        None => doi.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +304,22 @@ mod tests {
     fn trailing_sentence_punctuation_is_dropped() {
         assert_eq!(clean_doi("10.1234/abc.".into()), "10.1234/abc");
         assert_eq!(clean_doi("https://doi.org/10.1234/abc".into()), "10.1234/abc");
+    }
+
+    #[test]
+    fn figure_and_table_dois_become_the_papers() {
+        assert_eq!(paper_doi("10.1371/journal.pone.0026314.t001"), "10.1371/journal.pone.0026314");
+        assert_eq!(paper_doi("10.1371/journal.pone.0007767.g001"), "10.1371/journal.pone.0007767");
+        assert_eq!(paper_doi("10.1371/journal.pgen.1004219.s003"), "10.1371/journal.pgen.1004219");
+        assert_eq!(paper_doi("10.7554/elife.00471.001"), "10.7554/elife.00471");
+        assert_eq!(paper_doi("10.7554/eLife.12345.sa2"), "10.7554/eLife.12345");
+        assert_eq!(paper_doi("10.7717/peerj.1234/fig-1"), "10.7717/peerj.1234");
+        // the papers themselves, and reviewed-preprint versions, are left alone
+        assert_eq!(paper_doi("10.1371/journal.pone.0026314"), "10.1371/journal.pone.0026314");
+        assert_eq!(paper_doi("10.7554/eLife.88888.1"), "10.7554/eLife.88888.1");
+        assert_eq!(paper_doi("10.1038/nature14539"), "10.1038/nature14539");
+        // and the stripping happens wherever a DOI is picked out of a pdf
+        assert_eq!(clean_doi("doi:10.1371/journal.pone.0026314.t001.".into()), "10.1371/journal.pone.0026314");
     }
 
     #[test]
